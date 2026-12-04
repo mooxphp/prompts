@@ -3,9 +3,12 @@
 namespace Moox\Prompts\Support;
 
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Moox\Prompts\Models\CommandExecution;
 
 class PromptFlowStateStore
 {
@@ -13,7 +16,8 @@ class PromptFlowStateStore
         protected CacheRepository $cache,
         protected string $prefix = 'moox_prompts_flow:',
         protected int $ttlSeconds = 3600,
-    ) {}
+    ) {
+    }
 
     public function create(string $commandName, array $steps): PromptFlowState
     {
@@ -26,12 +30,32 @@ class PromptFlowStateStore
 
     public function get(string $flowId): ?PromptFlowState
     {
-        return $this->cache->get($this->key($flowId));
+        $value = $this->cache->get($this->key($flowId));
+
+        if ($value === null) {
+            return null;
+        }
+
+        if ($value instanceof PromptFlowState) {
+            return $value;
+        }
+
+        if ($value instanceof \__PHP_Incomplete_Class) {
+            $this->cache->forget($this->key($flowId));
+
+            return null;
+        }
+
+        if (is_array($value)) {
+            return PromptFlowState::fromArray($value);
+        }
+
+        return null;
     }
 
     public function put(PromptFlowState $state): void
     {
-        $this->cache->put($this->key($state->flowId), $state, $this->ttlSeconds);
+        $this->cache->put($this->key($state->flowId), $state->toArray(), $this->ttlSeconds);
     }
 
     public function reset(string $flowId, ?string $commandName = null): void
@@ -43,7 +67,7 @@ class PromptFlowStateStore
         $this->cache->forget($this->key($flowId));
 
         // Mark execution as cancelled if it exists, or create one
-        if (! class_exists(\Moox\Prompts\Models\CommandExecution::class)) {
+        if (! class_exists(CommandExecution::class)) {
             return;
         }
 
@@ -84,7 +108,7 @@ class PromptFlowStateStore
             }
 
             // Try to update existing record
-            $updated = \Moox\Prompts\Models\CommandExecution::query()->where('flow_id', $flowId)
+            $updated = CommandExecution::query()->where('flow_id', $flowId)
                 ->whereNotIn('status', ['cancelled', 'completed', 'failed'])
                 ->update([
                     'status' => 'cancelled',
@@ -101,12 +125,12 @@ class PromptFlowStateStore
                     return;
                 }
 
-                $command = app(\Illuminate\Contracts\Console\Kernel::class)->all()[$name] ?? null;
+                $command = app(Kernel::class)->all()[$name] ?? null;
                 $description = $command ? $command->getDescription() : $name;
 
                 // Insert directly into database to bypass model casts
-                $userId = \Illuminate\Support\Facades\Auth::check() ? \Illuminate\Support\Facades\Auth::id() : null;
-                $userType = \Illuminate\Support\Facades\Auth::check() ? \Illuminate\Support\Facades\Auth::user()::class : null;
+                $userId = Auth::check() ? Auth::id() : null;
+                $userType = Auth::check() ? Auth::user()::class : null;
 
                 $now = now();
                 DB::table('command_executions')->insertGetId([
